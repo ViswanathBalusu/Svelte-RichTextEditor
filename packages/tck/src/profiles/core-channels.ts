@@ -18,6 +18,7 @@ import {
   openChannel,
   opened,
   readContent,
+  refreshedWithRetry,
   untilSeq,
   type Member,
 } from './support.ts';
@@ -239,8 +240,7 @@ export const CORE_CHANNELS: ScenarioDef[] = [
       for (let i = 0; i <= limit + 1; i++) {
         if (Date.now() - refreshedAt >= PAGE_REFRESH_EVERY_MS) {
           const token = await ctx.service.token(owner.sub, { [doc]: 'owner' });
-          const r = await owner.wire.request({ t: 'auth.refresh', d: { token } });
-          equal(r.reply.t, 'auth.ok', 'auth.refresh while the commits are sent');
+          await refreshedWithRetry(owner.wire, token, 'auth.refresh while the commits are sent');
           refreshedAt = Date.now();
         }
         base = (await ackedWithRetry(owner.wire, 1, { base, steps: [insertText(pos, 'p')] })).seq;

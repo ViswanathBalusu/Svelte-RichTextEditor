@@ -379,6 +379,8 @@ describe('random bases, reconnects and failed writes through the room (FRW-066 c
       'ok',
       'failed',
       'reconnect',
+      'conflict',
+      'resume',
     );
     fc.assert(
       fc.property(
@@ -471,6 +473,37 @@ describe('random bases, reconnects and failed writes through the room (FRW-066 c
             expect(docs.has(room.head)).toBe(true);
           };
 
+          /** A fill of one field, built over the document at `base`. */
+          const fillOf = (base: number, field: string, value: number) => [
+            {
+              stepType: 'attr',
+              pos: posBefore(docs.get(base)!.toJSON(), field),
+              attr: 'value',
+              value: String(value),
+            },
+          ];
+
+          /** The participant's connection drops and resumes with `lastErin` as its commit in flight. */
+          const reconnect = (seq: number, lastErin: string | null) => {
+            seen.reconnects++;
+            room.close('c1');
+            const fx = room.open('c1', conn('erin'), {
+              seq,
+              incarnation: INCARNATION,
+              inflight: lastErin,
+            });
+            const opened = fx.send.find((o) => o.msg.t === 'ch.opened');
+            expect(opened, 'the channel reopens').toBeDefined();
+            if (opened?.msg.t !== 'ch.opened') return;
+            expect(opened.msg.head).toBe(room.head);
+            const at = lastErin === null ? undefined : storedSeq.get(lastErin);
+            if (lastErin === null) expect(opened.msg.inflight).toBeNull();
+            else if (at !== undefined) {
+              seen.resumed++;
+              expect(opened.msg.inflight).toEqual({ state: 'accepted', seq: at });
+            } else expect(opened.msg.inflight).toEqual({ state: 'unknown' });
+          };
+
           for (const { op, behind, seed } of ops) {
             if (op === 'erin') {
               // A random base: the steps are built over the document the participant last saw.
@@ -488,27 +521,31 @@ describe('random bases, reconnects and failed writes through the room (FRW-066 c
                   value: String(seed % 97),
                 },
               ]);
+            } else if (op === 'conflict') {
+              // The second filler stores a value; the participant then fills the same field over a
+              // base from before it. Left to chance this is rare, and a run could miss it.
+              while (outstanding) complete('ok');
+              const base = room.head;
+              const field = seed % 2 === 0 ? FIELD_IDS.name : FIELD_IDS.rent;
+              submit('c2', base, fillOf(base, field, seed % 97));
+              while (outstanding) complete('ok');
+              submit('c1', base, fillOf(base, field, 97 + (seed % 97)));
+            } else if (op === 'resume') {
+              // The participant's fill is stored, then it reconnects believing that commit is in
+              // flight. The random fills of the participant are mostly refused, so without this the
+              // resumed case would be left to chance.
+              while (outstanding) complete('ok');
+              const base = room.head;
+              const field = seed % 2 === 0 ? FIELD_IDS.name : FIELD_IDS.rent;
+              submit('c1', base, fillOf(base, field, seed % 97));
+              while (outstanding) complete('ok');
+              reconnect(room.head, erinIds[erinIds.length - 1]!);
             } else if (op === 'reconnect') {
-              seen.reconnects++;
-              room.close('c1');
-              const seq = Math.max(0, room.head - behind);
               // The commit the participant believes is in flight: any one it has sent.
-              const lastErin = erinIds.length === 0 ? null : erinIds[seed % erinIds.length]!;
-              const fx = room.open('c1', conn('erin'), {
-                seq,
-                incarnation: INCARNATION,
-                inflight: lastErin,
-              });
-              const opened = fx.send.find((o) => o.msg.t === 'ch.opened');
-              expect(opened, 'the channel reopens').toBeDefined();
-              if (opened?.msg.t !== 'ch.opened') continue;
-              expect(opened.msg.head).toBe(room.head);
-              const at = lastErin === null ? undefined : storedSeq.get(lastErin);
-              if (lastErin === null) expect(opened.msg.inflight).toBeNull();
-              else if (at !== undefined) {
-                seen.resumed++;
-                expect(opened.msg.inflight).toEqual({ state: 'accepted', seq: at });
-              } else expect(opened.msg.inflight).toEqual({ state: 'unknown' });
+              reconnect(
+                Math.max(0, room.head - behind),
+                erinIds.length === 0 ? null : erinIds[seed % erinIds.length]!,
+              );
             } else complete(op);
           }
           while (outstanding) complete('ok');
@@ -516,6 +553,7 @@ describe('random bases, reconnects and failed writes through the room (FRW-066 c
       ),
       { numRuns: Number(process.env['FRW066_RUNS'] ?? 300) },
     );
+    console.log('seen in the room property:', JSON.stringify(seen));
     // None of the cases the criterion names is vacuous.
     expect(seen.stored, 'commits were stored').toBeGreaterThan(10);
     expect(seen.stale, 'fills with a base behind the head were stored').toBeGreaterThan(0);

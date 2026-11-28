@@ -206,6 +206,16 @@ async function run(ops: readonly Op[]): Promise<number> {
 
 type MockServiceT = ReturnType<typeof newService>;
 
+/**
+ * The grant of the restricted region is withdrawn and, in the same turn, a member of `legal` edits
+ * there: the room already holds the new grants, the member's client has not heard of them (the
+ * `perm.changed` waits for the control commit to be stored), so the commit is refused with
+ * `permission_denied`. Random schedules reach this only when an edit by that member in that region
+ * follows a grant change with no pause between, which a run of 100 can miss (the run of
+ * 2026-11-28 did), so the property starts with this schedule.
+ */
+const DENIED: readonly Op[] = [{ k: 'grants' }, { k: 'edit', c: 2, kind: 0, a: 40, b: 0, s: 'ab' }];
+
 describe('sync client: random edits, faults and reconnects converge with the room', () => {
   it('converges (property, 100 schedules)', async () => {
     traffic.clear();
@@ -216,6 +226,7 @@ describe('sync client: random edits, faults and reconnects converge with the roo
       }),
       {
         numRuns: 100,
+        examples: [[[...DENIED]]],
         interruptAfterTimeLimit: 150_000,
         // Replays a failure: DOCEDIT_SEED and DOCEDIT_PATH from the report.
         ...(process.env['DOCEDIT_SEED'] ? { seed: Number(process.env['DOCEDIT_SEED']) } : {}),
@@ -246,6 +257,12 @@ describe('sync client: random edits, faults and reconnects converge with the roo
     expect(traffic.resets).toBeGreaterThan(0);
     expect(traffic.opens.get('stream') ?? 0).toBeGreaterThan(300);
   }, 200_000);
+
+  it('a grant withdrawn before the client hears of it refuses the commit with permission_denied', async () => {
+    traffic.clear();
+    await run(DENIED);
+    expect(traffic.rejects.get('permission_denied') ?? 0).toBeGreaterThan(0);
+  }, 30_000);
 
   it('a fixed schedule with every fault converges', async () => {
     await run([

@@ -19,7 +19,12 @@ import type { CDPSession, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { openEmbed } from './embed-helpers.ts';
 
+// The paragraphs of the first try. How many pages they make depends on the fonts of the machine
+// (about 131 pages on Windows, 96 on the Ubuntu runner of the hosted CI), so the test grows the
+// document until the page view holds at least `TARGET_PAGES` pages.
 const PARAGRAPHS = Number(process.env['DOCEDIT_UX074_PARAGRAPHS'] ?? 1100);
+const TARGET_PAGES = 100;
+const MAX_TRIES = 4;
 const BURSTS = Number(process.env['DOCEDIT_UX074_BURSTS'] ?? 80);
 const TARGET_BYTES = 300 * 1024 * 1024;
 const PANES = ['view.outline', 'view.styles', 'view.permissions', 'view.shortcuts'] as const;
@@ -154,9 +159,6 @@ test.describe('memory of a 100-page document (UX-074 criterion 1)', () => {
     );
     await openEmbed(page);
     const cdp = await page.context().newCDPSession(page);
-    const doc = await makeDocument(page, PARAGRAPHS);
-    await mount(page, doc, 'author', 'ada', 'print');
-    await mount(page, doc, 'collab', 'bob', 'print');
     const author = 'doc-editor[data-test="author"]';
     const collab = 'doc-editor[data-test="collab"]';
 
@@ -182,9 +184,44 @@ test.describe('memory of a 100-page document (UX-074 criterion 1)', () => {
           pages: pitch > 0 ? Math.round(height / pitch) : 0,
         };
       }, author);
+
+    // The page count the layout reaches: returned as soon as it is at least the target, or when it
+    // has not changed over several reads (the layout has finished and the document is too short).
+    const settledPages = async (): Promise<number> => {
+      let last = -1;
+      let same = 0;
+      await expect
+        .poll(
+          async () => {
+            const pages = (await measure()).pages;
+            same = pages > 0 && pages === last ? same + 1 : 0;
+            last = pages;
+            return pages >= TARGET_PAGES || same >= 6;
+          },
+          { timeout: 180_000, intervals: [500] },
+        )
+        .toBe(true);
+      return last;
+    };
+
+    // Grow the document until it lays out to the target. The first try is PARAGRAPHS; each later try
+    // scales the paragraph count by the shortfall, with 5 % over.
+    let paragraphs = PARAGRAPHS;
+    let doc = '';
+    for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
+      doc = await makeDocument(page, paragraphs);
+      await mount(page, doc, 'author', 'ada', 'print');
+      const reached = await settledPages();
+      console.log(`ux-074 try ${attempt}: ${paragraphs} paragraphs lay out to ${reached} pages`);
+      if (reached >= TARGET_PAGES) break;
+      if (attempt === MAX_TRIES) break;
+      paragraphs = Math.ceil((paragraphs * TARGET_PAGES * 1.05) / reached);
+      await page.evaluate((sel) => document.querySelector(sel)!.remove(), author);
+    }
+    await mount(page, doc, 'collab', 'bob', 'print');
     await expect
       .poll(async () => (await measure()).pages, { timeout: 180_000 })
-      .toBeGreaterThanOrEqual(100);
+      .toBeGreaterThanOrEqual(TARGET_PAGES);
     const layout = await measure();
     const pageCount = layout.pages;
     console.log(`ux-074 page view: ${JSON.stringify(layout)}`);
@@ -194,12 +231,12 @@ test.describe('memory of a 100-page document (UX-074 criterion 1)', () => {
     const samples: number[] = [];
     for (let burst = 0; burst < BURSTS; burst++) {
       // Edits spread over the whole document, by both editors in turn.
-      const a = 1 + ((burst * 37) % PARAGRAPHS);
-      const b = 1 + ((burst * 61 + 11) % PARAGRAPHS);
+      const a = 1 + ((burst * 37) % paragraphs);
+      const b = 1 + ((burst * 61 + 11) % paragraphs);
       console.log('ux-074 step: burst ' + burst + ' ' + new Date().toISOString());
-      await typeInPages(page, author, (a - 1) / PARAGRAPHS, ` author ${burst}`);
+      await typeInPages(page, author, (a - 1) / paragraphs, ` author ${burst}`);
       console.log('ux-074 step: collab ' + burst);
-      await typeInPages(page, collab, (b - 1) / PARAGRAPHS, ` collaborator ${burst}`);
+      await typeInPages(page, collab, (b - 1) / paragraphs, ` collaborator ${burst}`);
       if (burst % 10 === 9) {
         for (const id of PANES) {
           await page.evaluate(
@@ -226,7 +263,7 @@ test.describe('memory of a 100-page document (UX-074 criterion 1)', () => {
       browser: 'chromium',
       machine: 'the development machine, not the reference laptop (decision 225)',
       pages: pageCount,
-      paragraphs: PARAGRAPHS,
+      paragraphs,
       editors: 2,
       bursts: BURSTS,
       loadedBytes: loaded.usedSize,

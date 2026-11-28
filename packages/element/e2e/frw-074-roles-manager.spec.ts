@@ -76,11 +76,10 @@ test.describe('FRW-074 the roles manager', () => {
         'role_landlord|Landlord|#FF7F0E',
         'role_1|Witness|#2CA02C',
       ]);
-    expect((await shown(list)).at(-1)).toEqual({
-      icon: 'triangle',
-      name: 'Witness',
-      shape: 'Shape: triangle',
-    });
+    // The list follows the confirmed document by a frame or more, so it is waited for, not read once.
+    await expect
+      .poll(async () => (await shown(list)).at(-1))
+      .toEqual({ icon: 'triangle', name: 'Witness', shape: 'Shape: triangle' });
     // The three shapes differ: no role is told apart by colour alone.
     expect(new Set((await shown(list)).map((r) => r.icon)).size).toBe(3);
 

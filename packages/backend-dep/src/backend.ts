@@ -416,6 +416,10 @@ export class DepBackend implements Backend {
   }
 
   connect(): Promise<void> {
+    // `auth.revoked` ends the session; the close 4401 follows it (05 §3.3). Until the close arrives
+    // the socket still looks open, but the server has closed the channels and will close the socket:
+    // a caller that connects now wants a new session, not this one.
+    if (this.phase === 'online' && this.revokedFlag) this.end('revoked', 'the session was revoked');
     if (this.phase === 'online') return Promise.resolve();
     if (this.connecting) return this.connecting;
     const reconnecting = this.phase === 'reconnecting';

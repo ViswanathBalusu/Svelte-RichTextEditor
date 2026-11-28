@@ -326,12 +326,15 @@ test.describe('page thumbnails in the page view (UX-021)', () => {
     expect(tenth).toBeGreaterThan(5000);
     await expect.poll(selected).toEqual([10]);
     await expect(option(10)).toBeVisible();
-    const inList = await (async () => {
-      const a = (await option(10).boundingBox())!;
-      const b = (await list.boundingBox())!;
-      return a.y >= b.y - 1 && a.y + a.height <= b.y + b.height + 1;
-    })();
-    expect(inList).toBe(true);
+    // The list scrolls the thumbnail into view after the view has scrolled, and its window of
+    // thumbnails is rebuilt as it does, so the option has no box for a frame in WebKit: poll for it.
+    await expect
+      .poll(async () => {
+        const a = await option(10).boundingBox();
+        const b = await list.boundingBox();
+        return a !== null && b !== null && a.y >= b.y - 1 && a.y + a.height <= b.y + b.height + 1;
+      })
+      .toBe(true);
   });
 
   test('a thumbnail is named "Page n of m", in the locale in use, and the page text in it is not offered to assistive technology (criterion 4)', async ({

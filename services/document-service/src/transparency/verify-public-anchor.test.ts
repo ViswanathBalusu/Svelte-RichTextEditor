@@ -119,7 +119,9 @@ async function anchored(anchoredSeq: number, options: { submit?: boolean } = {})
   });
   const anchors = new PublicRootAnchors({
     store,
-    log: new HttpTransparencyLog({ baseUrl: url, verifierKey: verifier, timeoutMs: 500 }),
+    // The log runs in this process. Under the full suite a 500 ms budget was missed, the receipt
+    // was then absent and the report came back "incomplete"; nothing here tests the timeout.
+    log: new HttpTransparencyLog({ baseUrl: url, verifierKey: verifier, timeoutMs: 10_000 }),
     files,
     audit,
     retainMs: 365 * 24 * HOUR,

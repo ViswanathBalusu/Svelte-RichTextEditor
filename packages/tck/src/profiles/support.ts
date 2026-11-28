@@ -160,6 +160,32 @@ export async function ackedWithRetry(
   }
 }
 
+/**
+ * An `auth.refresh` that must end answered by `auth.ok`, for a scenario that keeps a connection
+ * busy. `auth.refresh` counts against the connection's message limit like a commit (BE-030), so
+ * while commits are sent at full speed it can be refused with `rate_limited`. That is an error a
+ * client retries after `retryAfterMs` (05 §7), as it does a refused commit; any other reply is a
+ * failure, and so is a server that never lets the refresh through within `attempts` tries.
+ */
+export async function refreshedWithRetry(
+  wire: Wire,
+  token: string,
+  what: string,
+  attempts = 50,
+): Promise<ServerMessage> {
+  for (let i = 1; ; i++) {
+    const { reply } = await wire.request({ t: 'auth.refresh', d: { token } });
+    if (reply.t === 'auth.ok') return reply;
+    if (reply.t === 'error' && reply.d.code === 'rate_limited' && i < attempts) {
+      const wait = Math.min(Math.max(reply.d.retryAfterMs ?? 10, 1), 2000);
+      await new Promise<void>((resolve) => setTimeout(resolve, wait));
+      continue;
+    }
+    const code = reply.t === 'error' ? ` (${reply.d.code}: ${reply.d.message})` : '';
+    throw new KitFailure(`${what}${code}`, 'auth.ok', reply);
+  }
+}
+
 /** A submit that must be rejected; resolves the `sync.reject` payload. */
 export async function rejected(
   wire: Wire,

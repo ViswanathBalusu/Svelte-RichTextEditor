@@ -4,7 +4,9 @@
  * 228 and 241; `services/export-worker/image/noto-fonts.json`). `pdftotext -bbox` gives the
  * position of every word, so the visual order and the margins are read from the PDF; `pdftotext
  * -raw` gives the text in the order of the content stream, which is the order of the input.
- * The test skips when `sandboxReady()` reports that sandboxed compiles cannot run here (EXP-070).
+ * All tests skip when `sandboxReady()` reports that sandboxed compiles cannot run here (EXP-070),
+ * which includes the case that the worker image is not built (the two converter tests read the
+ * font manifest from the image).
  */
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -104,68 +106,74 @@ const compile = (envelope: ReturnType<typeof doc>, profile: 'preview' | 'final' 
 
 const fill = (w: string, n: number): string => Array.from({ length: n }, () => w).join(' ');
 
-describe('EXP-037 criterion 2: complex scripts and the fallback chain (converter)', () => {
-  it('checks every script of the image against the fallback chain, and reports what no face has', async () => {
-    const fonts = await imageFonts();
-    expect((fonts.fallback ?? []).map((f) => f.name)).toEqual([
-      'STIX Two Math',
-      'Noto Sans Arabic',
-      'Noto Sans Hebrew',
-      'Noto Sans Devanagari',
-      'Noto Sans Thai',
-      'Noto Sans CJK JP',
-    ]);
-    const body = [
-      para(`${AR1} ${AR2}`),
-      para(`${HE1} ${HE2}`),
-      para(`${HI1} ${HI2}`),
-      para(TH1),
-      para('\u6587\u5b57 \u3072\u3089\u304c\u306a \ud55c\uad6d\uc5b4'),
-    ];
-    const ok = await convert(doc(body), {
-      fonts,
-      classFiles: classFiles(),
-      profile: 'final',
-    } as never);
-    expect(ok.diagnostics.filter((d) => d.code === 'glyph_missing')).toEqual([]);
-    // The same document against a chain that has the math face alone: every script is reported.
-    const bare: FontManifest = { ...fonts, fallback: [fonts.math] };
-    const bad = await convert(doc(body), {
-      fonts: bare,
-      classFiles: classFiles(),
-      profile: 'final',
-    } as never);
-    const missing = bad.diagnostics.filter((d) => d.code === 'glyph_missing');
-    expect(missing.length).toBeGreaterThanOrEqual(5);
-    expect(missing.every((d) => d.severity === 'error')).toBe(true);
-  });
-
-  it('sets a document with a script that needs shaping with the HarfBuzz renderer, each run in its own face', async () => {
-    const fonts = await imageFonts();
-    const one = (renderer?: 'node' | 'harf') =>
-      convert(doc([para(`Hindi ${HI1} text`)]), {
+// These two tests compile nothing, but they read the font manifest out of the worker image
+// (`imageFonts`), so they need the image like the compile tests below. The same gate applies: the
+// hosted unit-test job builds no image and `podman run` would try to pull it.
+describe.skipIf(!ready)(
+  'EXP-037 criterion 2: complex scripts and the fallback chain (converter)',
+  () => {
+    it('checks every script of the image against the fallback chain, and reports what no face has', async () => {
+      const fonts = await imageFonts();
+      expect((fonts.fallback ?? []).map((f) => f.name)).toEqual([
+        'STIX Two Math',
+        'Noto Sans Arabic',
+        'Noto Sans Hebrew',
+        'Noto Sans Devanagari',
+        'Noto Sans Thai',
+        'Noto Sans CJK JP',
+      ]);
+      const body = [
+        para(`${AR1} ${AR2}`),
+        para(`${HE1} ${HE2}`),
+        para(`${HI1} ${HI2}`),
+        para(TH1),
+        para('\u6587\u5b57 \u3072\u3089\u304c\u306a \ud55c\uad6d\uc5b4'),
+      ];
+      const ok = await convert(doc(body), {
         fonts,
         classFiles: classFiles(),
         profile: 'final',
-        ...(renderer ? { renderer } : {}),
       } as never);
-    const hindi = await one();
-    expect(hindi.files['main.tex']).toContain('renderer=harf');
-    expect(hindi.files['main.tex']).toMatch(/\\DEr\{0\}\{Hindi \\DEscr\{1\}\{[^}]+\} text\}/u);
-    expect(hindi.files['styles.tex']).toMatch(
-      /\\DEscrfont\{1\}\{[0-9a-f]{64}\.ttf\}\{Devanagari\}/u,
-    );
-    // The caller's own choice stands, and a document without such a script keeps the node renderer.
-    expect((await one('node')).files['main.tex']).toContain('renderer=node');
-    const latin = await convert(doc([para('Plain text'), para(`${HE1} ${HE2}`)]), {
-      fonts,
-      classFiles: classFiles(),
-      profile: 'final',
-    } as never);
-    expect(latin.files['main.tex']).toContain('renderer=node');
-    expect(latin.files['main.tex']).not.toContain('DEscr{');
-  });
-});
+      expect(ok.diagnostics.filter((d) => d.code === 'glyph_missing')).toEqual([]);
+      // The same document against a chain that has the math face alone: every script is reported.
+      const bare: FontManifest = { ...fonts, fallback: [fonts.math] };
+      const bad = await convert(doc(body), {
+        fonts: bare,
+        classFiles: classFiles(),
+        profile: 'final',
+      } as never);
+      const missing = bad.diagnostics.filter((d) => d.code === 'glyph_missing');
+      expect(missing.length).toBeGreaterThanOrEqual(5);
+      expect(missing.every((d) => d.severity === 'error')).toBe(true);
+    });
+
+    it('sets a document with a script that needs shaping with the HarfBuzz renderer, each run in its own face', async () => {
+      const fonts = await imageFonts();
+      const one = (renderer?: 'node' | 'harf') =>
+        convert(doc([para(`Hindi ${HI1} text`)]), {
+          fonts,
+          classFiles: classFiles(),
+          profile: 'final',
+          ...(renderer ? { renderer } : {}),
+        } as never);
+      const hindi = await one();
+      expect(hindi.files['main.tex']).toContain('renderer=harf');
+      expect(hindi.files['main.tex']).toMatch(/\\DEr\{0\}\{Hindi \\DEscr\{1\}\{[^}]+\} text\}/u);
+      expect(hindi.files['styles.tex']).toMatch(
+        /\\DEscrfont\{1\}\{[0-9a-f]{64}\.ttf\}\{Devanagari\}/u,
+      );
+      // The caller's own choice stands, and a document without such a script keeps the node renderer.
+      expect((await one('node')).files['main.tex']).toContain('renderer=node');
+      const latin = await convert(doc([para('Plain text'), para(`${HE1} ${HE2}`)]), {
+        fonts,
+        classFiles: classFiles(),
+        profile: 'final',
+      } as never);
+      expect(latin.files['main.tex']).toContain('renderer=node');
+      expect(latin.files['main.tex']).not.toContain('DEscr{');
+    });
+  },
+);
 
 describe.skipIf(!ready)('EXP-037: right-to-left paragraphs and complex scripts in the PDF', () => {
   it('criterion 1: a right-to-left paragraph is set from the right margin, with its indents and alignment mirrored', async () => {
